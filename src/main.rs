@@ -377,8 +377,9 @@ fn build(k: &mut solidcore::Kernel, r: &Recipe) -> Result<Brep, Refusal> {
     }
 }
 
-/// The face each point lies on: the nearest whose surface passes within 1e-6 mm of the point and
-/// whose trimmed area holds it there, by solidcore's closest-point and face classification.
+/// The face each point lies on: the one whose surface passes within 1e-6 mm of the point and whose
+/// trimmed area holds it there, by solidcore's closest-point and face classification. A point
+/// several faces hold, on an edge or a vertex, is one the adapter does not choose for.
 fn faces_at(
     k: &solidcore::Kernel,
     b: &mut Brep,
@@ -386,7 +387,7 @@ fn faces_at(
 ) -> Result<Vec<FaceId>, Refusal> {
     let mut found = Vec::with_capacity(points.len());
     for &p in points {
-        let mut best: Option<(f64, FaceId)> = None;
+        let mut on: Vec<FaceId> = Vec::new();
         for f in get_faces(b).map_err(err)? {
             let Some(surface) = b.face(f).map_err(err)?.surface.clone() else {
                 continue;
@@ -402,13 +403,19 @@ fn faces_at(
                 face_classify_uv(k, b, f, uv),
                 Ok(PointClassType::Face | PointClassType::Edge | PointClassType::Vertex)
             );
-            if held && d <= 1e-6 && best.is_none_or(|(least, _)| d < least) {
-                best = Some((d, f));
+            if held && d <= 1e-6 {
+                on.push(f);
             }
         }
-        let (_, f) =
-            best.ok_or_else(|| Refusal::invalid(format!("no face passes through {p:?}")))?;
-        found.push(f);
+        match on[..] {
+            [f] => found.push(f),
+            [] => return Err(Refusal::invalid(format!("no face passes through {p:?}"))),
+            _ => {
+                return Err(Refusal::unsupported(
+                    "a point on an edge or a vertex, where several faces meet",
+                ));
+            }
+        }
     }
     Ok(found)
 }
