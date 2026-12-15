@@ -9,7 +9,7 @@ The suite lists it as `solidcraft`, at SolidCraft's release. solidcore is develo
 SolidCraft's repository, in its `solidcore/` folder, and mirrored to its own repository from there.
 The solidcore crate's version tracks the upstream release it was ported from, not the kernel's own
 changes, so it stays at 1.0.1 while the kernel moves. A SolidCraft release names one state of the
-kernel, and the adapter pins that release's commit: v0.51.2 now.
+kernel, and the adapter pins that release's commit: v0.64.0 now.
 
 ## Who maintains this
 
@@ -50,14 +50,16 @@ merge of a list of B-reps, and a face delete its defeature, the hole closed by e
 surfaces round it.
 
 Other functions come from SolidCraft's crates beside the kernel, each one call:
-[`src/edit.rs`](src/edit.rs) takes chamfers, set-back rounds, face offsets, drafts and splits from
-its modelling layer, solidcore-ops; [`src/exchange.rs`](src/exchange.rs) reads STEP with its kernel
+[`src/edit.rs`](src/edit.rs) takes chamfers, set-back rounds, face offsets, face moves, drafts and
+splits from its modelling layer, solidcore-ops; [`src/exchange.rs`](src/exchange.rs) reads STEP with its kernel
 boundary's importer, solidcraft-kernel, and writes it with solidcore-step;
 [`src/tess.rs`](src/tess.rs) meshes with its mesher, solidcore-tess, on the strict path that refuses
 a face it cannot mesh; and [`src/query.rs`](src/query.rs) measures curvature with the modelling
 layer's query. A set-back round with no vertex where three of its edges meet is a plain round. A face offset
 that the modelling layer refuses because the tangent blends on the moved faces cannot follow them
-is unsupported, as its refusal says.
+is unsupported, as its refusal says. A face move is the modelling layer's move of one face, which
+takes its turn as an axis and an angle: the adapter writes the protocol's rotation in that form
+through its unit quaternion, with no threshold of its own.
 These crates take a body as SolidCraft's portable record, and
 [`src/record.rs`](src/record.rs) converts to and from it. The modelling layer runs each call on a
 kernel of its own, at solidcore's default tolerances.
@@ -98,8 +100,8 @@ what is scored is SolidCraft:
   one solid set is another call.
 - Screws: its screw sweep takes B-spline profile curves only, and lifts each wall within a
   tolerance of its screw surface, where the protocol asks for the exact surface.
-- Conic rounds, rounds between faces, full rounds, face moves, slabs and sweeps along a spline: no
-  call.
+- A move of several faces at once: its face move takes one face.
+- Conic rounds, rounds between faces, full rounds, slabs and sweeps along a spline: no call.
 
 Supported, with behaviour of SolidCraft's that the suite scores:
 

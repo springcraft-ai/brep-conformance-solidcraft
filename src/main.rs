@@ -45,9 +45,9 @@ use solidcore::topology::brep::validation::{CheckLevel, check_brep};
 use solidcore::{Brep, Point3, Vec3};
 use solidcore::{EdgeId, FaceId};
 
-/// https://github.com/tangency-labs/solidcraft/releases/tag/v0.51.2, the `solidcore` rev in Cargo.toml.
+/// https://github.com/tangency-labs/solidcraft/releases/tag/v0.64.0, the `solidcore` rev in Cargo.toml.
 /// The solidcore crate's own version does not move with SolidCraft's releases, so this names them.
-const VERSION: &str = "0.51.2";
+const VERSION: &str = "0.64.0";
 
 /// The integrator's accuracy: relative, as solidcore's own tests use.
 const ACCURACY: f64 = 1e-7;
@@ -184,6 +184,12 @@ enum Recipe {
     DeleteFaces {
         base: Rc<Recipe>,
         faces: Vec<model::Vec3>,
+    },
+    /// The face the point lies on moved rigidly by the rows `[R | t]`.
+    MoveFace {
+        base: Rc<Recipe>,
+        face: model::Vec3,
+        matrix: [[f64; 4]; 3],
     },
     /// One side of a split by the plane through `origin` square to `normal`: the side the normal
     /// points to when `front`.
@@ -355,6 +361,10 @@ fn build(k: &mut solidcore::Kernel, r: &Recipe) -> Result<Brep, Refusal> {
             let mut b = build(k, base)?;
             edit::delete_faces(k, &mut b, faces)?;
             Ok(b)
+        }
+        Recipe::MoveFace { base, face, matrix } => {
+            let b = build(k, base)?;
+            edit::move_face(k, b, *face, matrix)
         }
         Recipe::Split {
             base,
@@ -1212,6 +1222,27 @@ impl brep_protocol::Kernel for Solidcore {
         })
     }
 
+    fn move_faces(
+        &mut self,
+        s: &Solid,
+        faces: &[model::Vec3],
+        matrix: [[f64; 4]; 3],
+    ) -> Result<Solid, Refusal> {
+        let [face] = faces else {
+            if faces.is_empty() {
+                return Err(Refusal::invalid("a face move names one face or more"));
+            }
+            return Err(Refusal::unsupported(
+                "SolidCraft's face move takes one face; several are several calls",
+            ));
+        };
+        self.solid(Recipe::MoveFace {
+            base: s.recipe.clone(),
+            face: *face,
+            matrix,
+        })
+    }
+
     fn split(
         &mut self,
         s: &Solid,
@@ -1273,8 +1304,9 @@ impl brep_protocol::Kernel for Solidcore {
     // (solidcraft-kernel). The others are left out, so that what is scored is SolidCraft:
     //
     // - None of those crates has a call for them: fillet_conic, fillet_faces, full_round,
-    //   move_faces, interference, betti, section_area, slab and sweep_path.
+    //   interference, betti, section_area, slab and sweep_path.
     // - Its call answers another question than the protocol's:
+    //   - move_faces of several faces: its face move takes one face; one face is supported.
     //   - screw: its screw sweep takes B-spline profile curves only, and lifts each wall within a
     //     tolerance of its screw surface; the protocol asks for the exact surface.
     //   - fillet_g2: the curvature-continuous round takes one size, at the equal-area thumbweight;
@@ -1330,6 +1362,7 @@ impl brep_protocol::Kernel for Solidcore {
             "offset_faces",
             "draft",
             "delete_faces",
+            "move_faces",
             "split",
             "read_step",
             "write_step",
