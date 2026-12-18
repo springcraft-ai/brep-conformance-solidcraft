@@ -1,6 +1,6 @@
 //! The edits SolidCraft makes in one call each, beside the ones `main.rs` drives: from solidcore
 //! itself (any affine map, a boolean of many, a face delete) and from its modelling layer
-//! (chamfers, set-back rounds, face offsets, drafts and splits).
+//! (chamfers, set-back rounds, face offsets and moves, drafts and splits).
 
 use brep_protocol::{Op, Refusal, model};
 use solidcore::blend::feature_executive::{RebuildBrepType, defeature_and_rebuild};
@@ -154,6 +154,86 @@ pub fn offset_faces(
     let faces = br.faces(&faces)?;
     solidcore_ops::offset_faces(&br.body, &br.body_order, &faces, distance).map_err(ops_err)?;
     br.into_brep(k)
+}
+
+/// The face the point lies on moved rigidly by the rows `[R | t]`, the faces round it extended
+/// or trimmed to meet it. The modelling layer's face move takes one face and its turn as an axis
+/// through the origin and an angle, so `R` is put in that form by way of its unit quaternion
+/// (Shepperd's method: S. W. Shepperd, "Quaternion from rotation matrix", J. Guidance and
+/// Control 1(3), 1978), which reads the largest of its four squared components and no threshold.
+pub fn move_face(
+    k: &mut Kernel,
+    mut b: Brep,
+    at: model::Vec3,
+    m: &[[f64; 4]; 3],
+) -> Result<Brep, Refusal> {
+    let (axis, angle) = axis_angle(m)?;
+    let faces = faces_at(k, &mut b, &[at])?;
+    let br = bridged(k, b)?;
+    let face = br.faces(&faces)?[0];
+    let translate = [m[0][3], m[1][3], m[2][3]];
+    let (body, order) = (&br.body, &br.body_order);
+    solidcore_ops::offset::transform_face(body, order, face, translate, [0.0; 3], axis, angle)
+        .map_err(ops_err)?;
+    br.into_brep(k)
+}
+
+/// The axis and angle of the rotation whose matrix is the left 3×3 of `m`; the z axis and no
+/// angle for the identity. A matrix that turns space inside out is no rotation.
+fn axis_angle(m: &[[f64; 4]; 3]) -> Result<([f64; 3], f64), Refusal> {
+    let r = |i: usize, j: usize| m[i][j];
+    let det = r(0, 0) * (r(1, 1) * r(2, 2) - r(1, 2) * r(2, 1))
+        - r(0, 1) * (r(1, 0) * r(2, 2) - r(1, 2) * r(2, 0))
+        + r(0, 2) * (r(1, 0) * r(2, 1) - r(1, 1) * r(2, 0));
+    if det <= 0.0 || !crate::scaled_orthogonal(m, 1.0) {
+        return Err(Refusal::invalid("the matrix is not a rotation"));
+    }
+    // 4·w², 4·x², 4·y², 4·z² from the diagonal; the largest gives the others by the off-diagonal.
+    let trace = r(0, 0) + r(1, 1) + r(2, 2);
+    let squares = [
+        1.0 + trace,
+        1.0 + r(0, 0) - r(1, 1) - r(2, 2),
+        1.0 - r(0, 0) + r(1, 1) - r(2, 2),
+        1.0 - r(0, 0) - r(1, 1) + r(2, 2),
+    ];
+    let mut big = 0;
+    for i in 1..4 {
+        if squares[i] > squares[big] {
+            big = i;
+        }
+    }
+    let s = 2.0 * (squares[big] / 4.0).sqrt();
+    let (w, x, y, z) = match big {
+        0 => (
+            s / 2.0,
+            (r(2, 1) - r(1, 2)) / (2.0 * s),
+            (r(0, 2) - r(2, 0)) / (2.0 * s),
+            (r(1, 0) - r(0, 1)) / (2.0 * s),
+        ),
+        1 => (
+            (r(2, 1) - r(1, 2)) / (2.0 * s),
+            s / 2.0,
+            (r(0, 1) + r(1, 0)) / (2.0 * s),
+            (r(0, 2) + r(2, 0)) / (2.0 * s),
+        ),
+        2 => (
+            (r(0, 2) - r(2, 0)) / (2.0 * s),
+            (r(0, 1) + r(1, 0)) / (2.0 * s),
+            s / 2.0,
+            (r(1, 2) + r(2, 1)) / (2.0 * s),
+        ),
+        _ => (
+            (r(1, 0) - r(0, 1)) / (2.0 * s),
+            (r(0, 2) + r(2, 0)) / (2.0 * s),
+            (r(1, 2) + r(2, 1)) / (2.0 * s),
+            s / 2.0,
+        ),
+    };
+    let sin = (x * x + y * y + z * z).sqrt();
+    if sin == 0.0 {
+        return Ok(([0.0, 0.0, 1.0], 0.0));
+    }
+    Ok(([x / sin, y / sin, z / sin], 2.0 * sin.atan2(w)))
 }
 
 /// The faces the points lie on tilted by `angle` about where they meet the plane through
