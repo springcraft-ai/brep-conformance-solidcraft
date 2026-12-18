@@ -44,20 +44,25 @@ on; fillets, one radius or one per edge, and variable fillets with its fillet ex
 edges the points name and no others;
 offsets and shells with its offset executive; and any similarity with its transform, a mirror as a
 scale of −1, and any other affine map with its matrix transform. The bounding box is solidcore's
-tight box. A plane section is solidcore's planar section curves, each sampled until every chord's
-middle lies within the tolerance, returned as the pieces they are. A boolean of many is solidcore's
+tight box. Solidcore's own curve tessellator samples each planar section curve at the requested
+chord height. The adapter returns those pieces as they are. A boolean of many is solidcore's
 merge of a list of B-reps, and a face delete its defeature, the hole closed by extending the
 surfaces round it.
 
+Face picks use solidcore's distance to each trimmed face within ten times the suite tolerance.
+A pick shared by several faces is unsupported.
+
 Other functions come from SolidCraft's crates beside the kernel, each one call:
-[`src/edit.rs`](src/edit.rs) takes chamfers, set-back rounds, face offsets, drafts and splits from
-its modelling layer, solidcore-ops; [`src/exchange.rs`](src/exchange.rs) reads STEP with its kernel
-boundary's importer, solidcraft-kernel, and writes it with solidcore-step;
+[`src/edit.rs`](src/edit.rs) takes chamfers, set-back rounds, face offsets, face moves, drafts and
+splits from its modelling layer, solidcore-ops; [`src/exchange.rs`](src/exchange.rs) reads STEP
+with its kernel boundary's importer, solidcraft-kernel, and writes it with solidcore-step;
 [`src/tess.rs`](src/tess.rs) meshes with its mesher, solidcore-tess, on the strict path that refuses
 a face it cannot mesh; and [`src/query.rs`](src/query.rs) measures curvature with the modelling
-layer's query. A set-back round with no vertex where three of its edges meet is a plain round. A face offset
-that the modelling layer refuses because the tangent blends on the moved faces cannot follow them
-is unsupported, as its refusal says.
+layer's query. A set-back round with no vertex where three of its edges meet is a plain round.
+The adapter reports a modelling operation as unsupported when the layer gives that remedy.
+A face move is the modelling layer's move of one face, which
+takes its turn as an axis and an angle: the adapter writes the protocol's rotation in that form
+through its unit quaternion, with no threshold of its own.
 These crates take a body as SolidCraft's portable record, and
 [`src/record.rs`](src/record.rs) converts to and from it. The modelling layer runs each call on a
 kernel of its own, at solidcore's default tolerances.
@@ -98,8 +103,8 @@ what is scored is SolidCraft:
   one solid set is another call.
 - Screws: its screw sweep takes B-spline profile curves only, and lifts each wall within a
   tolerance of its screw surface, where the protocol asks for the exact surface.
-- Conic rounds, rounds between faces, full rounds, face moves, slabs and sweeps along a spline: no
-  call.
+- A move of several faces at once: its face move takes one face.
+- Conic rounds, rounds between faces, full rounds, slabs and sweeps along a spline: no call.
 
 Supported, with behaviour of SolidCraft's that the suite scores:
 
@@ -115,8 +120,8 @@ Supported, with behaviour of SolidCraft's that the suite scores:
 
 A boolean consumes its operands, and `Brep::clone` keeps the original's geometry owners, which
 solidcore's checker rejects in the copy and in anything built from it. So the adapter keeps how each
-solid was made and rebuilds fresh operands for every boolean. Volume and area are integrated at an
-accuracy of 1e-7: at 1e-9 the integrator fails on a ball. The kernel runs at the suite's tolerance
+solid was made and rebuilds fresh operands for every boolean. Mass properties use solidcore's
+finest integration accuracy, 1e-8. The kernel runs at the suite's tolerance
 of 1e-7 mm, set through its options, though its bodies keep the 1e-5 mm noted above.
 
 ## Setup

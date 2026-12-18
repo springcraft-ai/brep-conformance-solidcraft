@@ -36,7 +36,7 @@ use solidcore::primitive::api_primitives as api;
 use solidcore::primitive::primitive_creation::SweepOptions;
 use solidcore::query::api_queries::brep_bounding_box;
 use solidcore::query::api_queries::{edge_closest_point, edge_parameter_range};
-use solidcore::query::api_queries::{face_classify_uv, get_faces, surface_closest_point};
+use solidcore::query::api_queries::{faces_closest_distances_within, get_faces};
 use solidcore::query::brep::BrepClassifier;
 use solidcore::sweep::api_brep::create_curve_sweep;
 use solidcore::sweep::api_brep::{create_linear_sweep, create_rotational_sweep};
@@ -49,8 +49,11 @@ use solidcore::{EdgeId, FaceId};
 /// The solidcore crate's own version does not move with SolidCraft's releases, so this names them.
 const VERSION: &str = "0.67.1";
 
-/// The integrator's accuracy: relative, as solidcore's own tests use.
-const ACCURACY: f64 = 1e-7;
+/// Use the finest relative accuracy solidcore accepts for mass properties.
+const ACCURACY: f64 = solidcore::mass::integrator::properties::ESTIMATE_ACCURACY_FINEST;
+
+/// A point names an entity within ten times the suite's linear tolerance.
+const PICK_DISTANCE: f64 = 10.0 * 1e-7;
 
 struct Solidcore(solidcore::Kernel);
 
@@ -63,7 +66,12 @@ fn v3(a: model::Vec3) -> Vec3 {
 }
 
 fn err(e: solidcore::SolidError) -> Refusal {
-    Refusal::failed(e.to_string())
+    use solidcore::error::ErrorKind;
+    match e.kind() {
+        ErrorKind::InvalidInput => Refusal::invalid(e.to_string()),
+        ErrorKind::Unsupported | ErrorKind::Unported => Refusal::unsupported(e.to_string()),
+        _ => Refusal::failed(e.to_string()),
+    }
 }
 
 /// Moves a solid built about the world origin onto `frame`.
@@ -75,30 +83,6 @@ fn place(k: &mut solidcore::Kernel, mut b: Brep, f: &model::Frame) -> Result<Bre
     let placement = Axis2Placement::new(p3(f.origin), v3(f.x), v3(f.y));
     solidcore::topology::brep::p5::transform(k, &mut b, &placement, None, false).map_err(err)?;
     Ok(b)
-}
-
-/// Points along `c` over `[a, b]`, split until each chord's middle lies within `tol` of the curve.
-fn sample(
-    k: &solidcore::Kernel,
-    c: &solidcore::curve::curve::Curve,
-    a: f64,
-    b: f64,
-    tol: f64,
-    out: &mut Vec<[f64; 3]>,
-    depth: u32,
-) -> Result<(), Refusal> {
-    let at = |t: f64| -> Result<Vec3, Refusal> {
-        let v = c.evaluate(k, t, 0, false, false).map_err(err)?;
-        Ok(v[0])
-    };
-    let (pa, pb, pm) = (at(a)?, at(b)?, at(0.5 * (a + b))?);
-    let mid = (pa + pb) * 0.5;
-    if depth >= 20 || ((pm - mid).length() <= tol && depth >= 2) {
-        out.push([pa.x, pa.y, pa.z]);
-        return Ok(());
-    }
-    sample(k, c, a, 0.5 * (a + b), tol, out, depth + 1)?;
-    sample(k, c, 0.5 * (a + b), b, tol, out, depth + 1)
 }
 
 fn is_empty(b: &Brep) -> bool {
@@ -184,6 +168,12 @@ enum Recipe {
     DeleteFaces {
         base: Rc<Recipe>,
         faces: Vec<model::Vec3>,
+    },
+    /// The face the point lies on moved rigidly by the rows `[R | t]`.
+    MoveFace {
+        base: Rc<Recipe>,
+        face: model::Vec3,
+        matrix: [[f64; 4]; 3],
     },
     /// One side of a split by the plane through `origin` square to `normal`: the side the normal
     /// points to when `front`.
@@ -356,6 +346,10 @@ fn build(k: &mut solidcore::Kernel, r: &Recipe) -> Result<Brep, Refusal> {
             edit::delete_faces(k, &mut b, faces)?;
             Ok(b)
         }
+        Recipe::MoveFace { base, face, matrix } => {
+            let b = build(k, base)?;
+            edit::move_face(k, b, *face, matrix)
+        }
         Recipe::Split {
             base,
             origin,
@@ -370,52 +364,46 @@ fn build(k: &mut solidcore::Kernel, r: &Recipe) -> Result<Brep, Refusal> {
             let bounds = brep_bounding_box(k, &b, true).map_err(err)?;
             let (lo, hi) = (bounds.min(), bounds.max());
             let centre = (lo + hi) * 0.5;
-            let reach = (hi - lo).length() + (centre - p3(*origin)).length() + 1.0;
+            // The box fits in a ball of half its diagonal about the centre.
+            let reach = (hi - lo).length() + (centre - p3(*origin)).length();
             edit::split(k, b, *origin, *normal, reach, *front)
         }
         Recipe::Step(text) => exchange::read_step(k, text),
     }
 }
 
-/// The face each point lies on: the one whose surface passes within 1e-6 mm of the point and whose
-/// trimmed area holds it there, by solidcore's closest-point and face classification. A point
-/// several faces hold, on an edge or a vertex, is one the adapter does not choose for.
+/// Ask for distance to each trimmed face, including its boundary. Never break a tie
+/// at an edge or vertex by choosing the first face.
 fn faces_at(
-    k: &solidcore::Kernel,
+    k: &mut solidcore::Kernel,
     b: &mut Brep,
     points: &[model::Vec3],
 ) -> Result<Vec<FaceId>, Refusal> {
+    use solidcore::topology::BrepId;
+
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    let id = BrepId::from_index(0);
+    let faces = get_faces(b).map_err(err)?;
+    let picks: Vec<_> = points.iter().copied().map(p3).collect();
+    let distances =
+        faces_closest_distances_within(k, b, id, &faces, &picks, PICK_DISTANCE).map_err(err)?;
     let mut found = Vec::with_capacity(points.len());
-    for &p in points {
-        let mut on: Vec<FaceId> = Vec::new();
-        for f in get_faces(b).map_err(err)? {
-            let Some(surface) = b.face(f).map_err(err)?.surface.clone() else {
-                continue;
-            };
-            let Ok(near) = surface_closest_point(k, &surface, p3(p)) else {
-                continue;
-            };
-            let Some(&uv) = near.uvs.first() else {
-                continue;
-            };
-            let d = near.closest.distance;
-            let held = matches!(
-                face_classify_uv(k, b, f, uv),
-                Ok(PointClassType::Face | PointClassType::Edge | PointClassType::Vertex)
-            );
-            if held && d <= 1e-6 {
-                on.push(f);
-            }
+    for (i, p) in points.iter().enumerate() {
+        let mut on = faces
+            .iter()
+            .zip(&distances)
+            .filter(|(_, row)| row[i].is_some_and(|d| d <= PICK_DISTANCE));
+        let Some((&face, _)) = on.next() else {
+            return Err(Refusal::invalid(format!("no face passes through {p:?}")));
+        };
+        if on.next().is_some() {
+            return Err(Refusal::unsupported(
+                "a point on an edge or a vertex, where several faces meet",
+            ));
         }
-        match on[..] {
-            [f] => found.push(f),
-            [] => return Err(Refusal::invalid(format!("no face passes through {p:?}"))),
-            _ => {
-                return Err(Refusal::unsupported(
-                    "a point on an edge or a vertex, where several faces meet",
-                ));
-            }
-        }
+        found.push(face);
     }
     Ok(found)
 }
@@ -573,7 +561,7 @@ fn edges_at(
                     let c = edge_closest_point(k, b, e, v3(p)).ok()?;
                     Some((c.closest.distance, e))
                 })
-                .filter(|(d, _)| *d <= 1e-6)
+                .filter(|(d, _)| *d <= PICK_DISTANCE)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, e)| e)
                 .ok_or_else(|| Refusal::invalid(format!("no edge passes through {p:?}")))
@@ -581,25 +569,31 @@ fn edges_at(
         .collect()
 }
 
+/// The protocol's similarity bound on MᵀM − c²I. A rigid move has c² = 1.
+fn scaled_orthogonal(m: &[[f64; 4]; 3], c2: f64) -> bool {
+    (0..3).all(|i| {
+        (0..3).all(|j| {
+            let dot = (0..3).map(|r| m[r][i] * m[r][j]).sum::<f64>();
+            (dot - if i == j { c2 } else { 0.0 }).abs() <= 1e-8 * c2
+        })
+    })
+}
+
 /// `b` moved by the rows `[M | t]`, a rotation or mirror times a scale. solidcore's one transform
 /// scales about the origin along its axes, then places, so a mirror is a rotation after a scale
 /// of −1 along z. A stretch or a shear is not one transform, and is refused.
 fn moved(k: &mut solidcore::Kernel, b: &mut Brep, m: &[[f64; 4]; 3]) -> Result<(), Refusal> {
-    let gram = |i: usize, j: usize| (0..3).map(|r| m[r][i] * m[r][j]).sum::<f64>();
-    let g0 = gram(0, 0);
-    let similar = (0..3)
-        .all(|i| (0..3).all(|j| (gram(i, j) - if i == j { g0 } else { 0.0 }).abs() <= 1e-12 * g0));
-    if !similar {
+    let col = |j: usize| Vec3::new(m[0][j], m[1][j], m[2][j]);
+    let det = col(0).dot(col(1).cross(col(2)));
+    if det == 0.0 || !det.is_finite() {
+        return Err(Refusal::invalid("a degenerate motion"));
+    }
+    let c = det.abs().cbrt();
+    if !scaled_orthogonal(m, c * c) {
         return Err(Refusal::unsupported(
             "a stretch or a shear is not one solidcore transform",
         ));
     }
-    let col = |j: usize| Vec3::new(m[0][j], m[1][j], m[2][j]);
-    let det = col(0).dot(col(1).cross(col(2)));
-    if det.abs() < 1e-300 {
-        return Err("a degenerate motion".into());
-    }
-    let c = det.abs().cbrt();
     let flip = if det < 0.0 { -1.0 } else { 1.0 };
     // M = R·diag(c, c, flip·c), so R's columns are M's, the third flipped, over c.
     let (x, y) = (col(0) * (1.0 / c), col(1) * (1.0 / c));
@@ -633,7 +627,7 @@ fn curves(p: &profile::Profile, z: f64) -> Result<Vec<Curve>, Refusal> {
                     sweep,
                 } => {
                     let c = Point3::new(center[0], center[1], z);
-                    if sweep.abs() >= std::f64::consts::TAU - 1e-12 {
+                    if sweep.abs() == std::f64::consts::TAU {
                         return Err("a whole circle needs the kernel".into());
                     }
                     let (a, b) = if sweep > 0.0 {
@@ -684,7 +678,7 @@ fn circles(k: &solidcore::Kernel, p: &profile::Profile, z: f64) -> Result<Vec<Cu
                 sweep,
                 ..
             } = *s
-                && sweep.abs() >= std::f64::consts::TAU - 1e-12
+                && sweep.abs() == std::f64::consts::TAU
             {
                 let c = Point3::new(center[0], center[1], z);
                 out.push(Curve::from(
@@ -712,7 +706,7 @@ fn profile_curves(
                 lp.iter()
                     .filter(|s| {
                         !matches!(s, profile::Seg::Arc { sweep, .. }
-                            if sweep.abs() >= std::f64::consts::TAU - 1e-12)
+                            if sweep.abs() == std::f64::consts::TAU)
                     })
                     .cloned()
                     .collect()
@@ -763,7 +757,7 @@ fn make(k: &mut solidcore::Kernel, p: &Primitive) -> Result<Brep, Refusal> {
             // local y is the frame's z and the turn runs from its x toward its y.
             let cs = profile_curves(k, profile, 0.0)?;
             let refs: Vec<Option<&Curve>> = cs.iter().map(Some).collect();
-            let whole = *angle >= std::f64::consts::TAU - 1e-12;
+            let whole = *angle == std::f64::consts::TAU;
             let mut b = create_rotational_sweep(
                 k,
                 &refs,
@@ -885,7 +879,9 @@ impl brep_protocol::Kernel for Solidcore {
     }
 
     fn configuration(&self) -> String {
-        "zone tolerance set to 1e-7 mm; bodies built at the default 1e-5 mm".into()
+        format!(
+            "zone tolerance 1e-7 mm; bodies at default 1e-5 mm; integration accuracy {ACCURACY:e}"
+        )
     }
 
     fn make(&mut self, p: &Primitive) -> Result<Solid, Refusal> {
@@ -1052,6 +1048,9 @@ impl brep_protocol::Kernel for Solidcore {
         use solidcore::topology::brep::planar_section::{
             PlanarSectionOptions, SectionOutputs, create_planar_section_curves,
         };
+        if tolerance <= 0.0 || !tolerance.is_finite() {
+            return Err(Refusal::invalid("section tolerance must be positive"));
+        }
         let k = &mut self.0;
         let opts = PlanarSectionOptions {
             outputs: SectionOutputs {
@@ -1065,12 +1064,17 @@ impl brep_protocol::Kernel for Solidcore {
             .map_err(err)?;
         let mut pieces = Vec::new();
         for c in cut.curves_3d.unwrap_or_default() {
-            let range = c.natural_interval();
-            let mut pts = Vec::new();
-            sample(k, &c, range.min(), range.max(), tolerance, &mut pts, 0)?;
-            let end = c.evaluate(k, range.max(), 0, false, false).map_err(err)?[0];
-            pts.push([end.x, end.y, end.z]);
-            pieces.push(pts);
+            // Only chord height is requested; zero disables angle and length limits.
+            let samples = c
+                .tessellate_by_bisection(k, &c.natural_interval(), tolerance, 0., 0.)
+                .map_err(err)?;
+            pieces.push(
+                samples
+                    .points
+                    .into_iter()
+                    .map(|p| [p.x, p.y, p.z])
+                    .collect(),
+            );
         }
         Ok(pieces)
     }
@@ -1212,6 +1216,27 @@ impl brep_protocol::Kernel for Solidcore {
         })
     }
 
+    fn move_faces(
+        &mut self,
+        s: &Solid,
+        faces: &[model::Vec3],
+        matrix: [[f64; 4]; 3],
+    ) -> Result<Solid, Refusal> {
+        let [face] = faces else {
+            if faces.is_empty() {
+                return Err(Refusal::invalid("a face move names one face or more"));
+            }
+            return Err(Refusal::unsupported(
+                "SolidCraft's face move takes one face; several are several calls",
+            ));
+        };
+        self.solid(Recipe::MoveFace {
+            base: s.recipe.clone(),
+            face: *face,
+            matrix,
+        })
+    }
+
     fn split(
         &mut self,
         s: &Solid,
@@ -1273,8 +1298,9 @@ impl brep_protocol::Kernel for Solidcore {
     // (solidcraft-kernel). The others are left out, so that what is scored is SolidCraft:
     //
     // - None of those crates has a call for them: fillet_conic, fillet_faces, full_round,
-    //   move_faces, interference, betti, section_area, slab and sweep_path.
+    //   interference, betti, section_area, slab and sweep_path.
     // - Its call answers another question than the protocol's:
+    //   - move_faces of several faces: its face move takes one face; one face is supported.
     //   - screw: its screw sweep takes B-spline profile curves only, and lifts each wall within a
     //     tolerance of its screw surface; the protocol asks for the exact surface.
     //   - fillet_g2: the curvature-continuous round takes one size, at the equal-area thumbweight;
@@ -1330,6 +1356,7 @@ impl brep_protocol::Kernel for Solidcore {
             "offset_faces",
             "draft",
             "delete_faces",
+            "move_faces",
             "split",
             "read_step",
             "write_step",
@@ -1342,7 +1369,7 @@ impl brep_protocol::Kernel for Solidcore {
     }
 }
 
-fn main() -> ExitCode {
+fn adapter() -> Solidcore {
     // The suite asks 1e-7 mm; solidcore's default zone is 1e-5, the rest derived from it as its
     // defaults derive them.
     let zone = 1e-7;
@@ -1355,12 +1382,79 @@ fn main() -> ExitCode {
         },
         ..solidcore::KernelOptions::default()
     };
-    let mut kernel = Solidcore(solidcore::Kernel::new(&options));
-    match brep_protocol::serve(&mut kernel) {
+    Solidcore(solidcore::Kernel::new(&options))
+}
+
+fn main() -> ExitCode {
+    match brep_protocol::serve(&mut adapter()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brep_protocol::{Kernel, Kind};
+
+    #[test]
+    fn circular_section_respects_the_chord_height() {
+        let mut k = adapter();
+        let rod = k
+            .make(&Primitive::Cylinder {
+                frame: model::Frame::at([0.; 3]),
+                radius: 5.,
+                height: 10.,
+            })
+            .unwrap();
+        let tol = 0.01;
+        let pieces = k.section(&rod, [0., 0., 5.], [0., 0., 1.], tol).unwrap();
+        assert!(!pieces.is_empty());
+        for piece in pieces {
+            assert!(piece.len() >= 2);
+            for pair in piece.windows(2) {
+                let mid = (v3(pair[0]) + v3(pair[1])) * 0.5;
+                assert!((mid.x.hypot(mid.y) - 5.).abs() <= tol);
+            }
+        }
+    }
+
+    #[test]
+    fn moving_one_face_keeps_the_original_and_checks_the_pick() {
+        let mut k = adapter();
+        let block = k
+            .make(&Primitive::Box {
+                frame: model::Frame::at([0.0; 3]),
+                size: [10.0, 20.0, 30.0],
+            })
+            .unwrap();
+        let top = [5.0, 10.0, 30.0];
+        let lift = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 3.]];
+        let taller = k.move_faces(&block, &[top], lift).unwrap();
+        assert!((k.volume(&taller).unwrap() - 6600.).abs() < 1e-7);
+        // The first column is the rotated normal: x cos(a) + z sin(a) = 10.
+        let (s, c) = 0.1_f64.sin_cos();
+        let turn = [[c, 0., -s, 0.], [0., 1., 0., 0.], [s, 0., c, 0.]];
+        let tilted = k.move_faces(&block, &[[10., 10., 15.]], turn).unwrap();
+        let volume = 20. * 30. * (10. - 15. * s) / c;
+        assert!((k.volume(&tilted).unwrap() - volume).abs() < 1e-7);
+        assert!((k.volume(&block).unwrap() - 6000.).abs() < 1e-7);
+        for (picks, kind) in [
+            (vec![], Kind::Invalid),
+            (vec![[5., 10., 15.]], Kind::Invalid),
+            (vec![[0., 10., 30.]], Kind::Unsupported),
+            (vec![top, [5., 10., 0.]], Kind::Unsupported),
+        ] {
+            assert_eq!(k.move_faces(&block, &picks, lift).err().unwrap().kind, kind);
+        }
+        let mut stretch = lift;
+        stretch[0][0] = 2.;
+        assert_eq!(
+            k.move_faces(&block, &[top], stretch).err().unwrap().kind,
+            Kind::Invalid
+        );
     }
 }
