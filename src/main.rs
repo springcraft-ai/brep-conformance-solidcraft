@@ -4,6 +4,7 @@
 mod drawing;
 mod edit;
 mod exchange;
+mod loft;
 mod query;
 mod record;
 mod sweeps;
@@ -29,9 +30,6 @@ use solidcore::mass::integrator::properties::{
     brep_mass_properties_estimated, brep_volume,
 };
 use solidcore::nurbs::b_spline_curve::BSplineCurveForm;
-use solidcore::offset::offset_executive::p2::{
-    OffsetOptions, ShellOptions, offset_brep_simple, shell_brep_simple,
-};
 use solidcore::primitive::api_curves::{CanonicalCurveParams, create_canonical_curve};
 use solidcore::primitive::api_curves::{create_analytic_circle, create_arc, create_line_segment};
 use solidcore::primitive::api_primitives as api;
@@ -254,31 +252,16 @@ fn build(k: &mut solidcore::Kernel, r: &Recipe) -> Result<Brep, Refusal> {
             Ok(b)
         }
         Recipe::Offset(base, distance) => {
-            let mut b = build(k, base)?;
-            let options = OffsetOptions {
-                distance: *distance,
-                extend_convex_edges: false,
-                merge_results: true,
-            };
-            offset_brep_simple(k, &mut b, options).map_err(err)
+            let b = build(k, base)?;
+            edit::offset(k, b, *distance)
         }
         Recipe::Shell {
             base,
             open,
             thickness,
         } => {
-            let mut b = build(k, base)?;
-            let faces = faces_at(k, &mut b, open)?;
-            let options = ShellOptions {
-                offset: OffsetOptions {
-                    distance: -thickness,
-                    extend_convex_edges: false,
-                    merge_results: true,
-                },
-                create_offset_solid: false,
-                merge_sheet_side_walls: false,
-            };
-            shell_brep_simple(k, &b, options, &faces).map_err(err)
+            let b = build(k, base)?;
+            edit::shell(k, b, open, *thickness)
         }
         Recipe::LoftThrough {
             frame,
@@ -288,13 +271,7 @@ fn build(k: &mut solidcore::Kernel, r: &Recipe) -> Result<Brep, Refusal> {
             if profiles.len() < 2 || heights.windows(2).any(|w| w[1] <= w[0]) {
                 return Err("a loft's heights must rise through two sections or more".into());
             }
-            let sections = profiles
-                .iter()
-                .zip(heights)
-                .map(|(pr, &h)| profile_curves(k, pr, h))
-                .collect::<Result<Vec<_>, _>>()?;
-            let degree = (sections.len() - 1).min(3);
-            let b = skin(k, &sections, degree)?;
+            let b = loft::through(k, profiles, heights)?;
             place(k, b, frame)
         }
         Recipe::Affine(m, base) => {
@@ -633,6 +610,19 @@ fn arc(c: Point3, radius: f64, start: f64, sweep: f64) -> Result<Curve, Refusal>
     } else {
         (start + sweep, start)
     };
+    // The kernel takes angles within a turn either way. An arc of more than a turn goes to it as
+    // it is, to be refused.
+    let turn = std::f64::consts::TAU;
+    let back = if b - a > turn {
+        0.0
+    } else if b > turn {
+        turn
+    } else if a < -turn {
+        -turn
+    } else {
+        0.0
+    };
+    let (a, b) = (a - back, b - back);
     let arc = create_arc(c, radius, a.to_degrees(), b.to_degrees()).map_err(err)?;
     Ok(Curve::from(arc))
 }
@@ -683,7 +673,9 @@ fn curves(p: &profile::Profile, z: f64) -> Result<Vec<Curve>, Refusal> {
                     out.push(nurbs(&pts, &knots, Some(&[1.0, w, 1.0]), 2)?);
                 }
                 profile::Seg::Gn { .. } => {
-                    return Err("a blend-section segment".into());
+                    return Err(Refusal::unsupported(
+                        "a blend-section segment is not supported",
+                    ));
                 }
                 // A kind of segment added to the protocol after this adapter was written.
                 _ => {
@@ -1539,6 +1531,41 @@ mod tests {
                 assert!((mid.x.hypot(mid.y) - 5.).abs() <= tol);
             }
         }
+    }
+
+    #[test]
+    fn a_plate_grows_past_the_radius_of_its_hole() {
+        let mut k = adapter();
+        let plate = k
+            .make(&Primitive::Box {
+                frame: model::Frame::at([0.0; 3]),
+                size: [20.0, 20.0, 4.0],
+            })
+            .unwrap();
+        let rod = k
+            .make(&Primitive::Cylinder {
+                frame: model::Frame::at([10.0, 10.0, -1.0]),
+                radius: 2.0,
+                height: 6.0,
+            })
+            .unwrap();
+        let drilled = k.difference(&plate, &rod).unwrap();
+        assert!(k.offset(&drilled, 3.0).is_ok());
+    }
+
+    #[test]
+    fn an_arc_past_a_whole_turn_is_refused() {
+        let start = std::f64::consts::PI;
+        let lp = |sweep: f64| profile::Profile {
+            loops: vec![vec![profile::Seg::Arc {
+                center: [0.0; 2],
+                radius: 5.0,
+                start,
+                sweep,
+            }]],
+        };
+        assert!(curves(&lp(1.5 * start), 0.0).is_ok());
+        assert!(curves(&lp(2.5 * start), 0.0).is_err());
     }
 
     #[test]
