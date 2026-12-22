@@ -47,9 +47,9 @@ use solidcore::topology::brep::validation::{CheckLevel, check_brep};
 use solidcore::{Brep, Point3, Vec3};
 use solidcore::{EdgeId, FaceId};
 
-/// https://github.com/tangency-labs/solidcraft/releases/tag/v0.67.1, the `solidcore` rev in Cargo.toml.
+/// https://github.com/tangency-labs/solidcraft/releases/tag/v0.69.1, the `solidcore` rev in Cargo.toml.
 /// The solidcore crate's own version does not move with SolidCraft's releases, so this names them.
-const VERSION: &str = "0.67.1";
+const VERSION: &str = "0.69.1";
 
 /// Use the finest relative accuracy solidcore accepts for mass properties.
 const ACCURACY: f64 = solidcore::mass::integrator::properties::ESTIMATE_ACCURACY_FINEST;
