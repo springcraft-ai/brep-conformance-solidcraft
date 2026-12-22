@@ -40,14 +40,21 @@ rational quadratic B-spline, and along a spline as one along that spline; and it
 ruled or through every section. Each is built at the origin and moved onto its frame. It answers the booleans, volume, area, mass properties (summed over the
 material regions, so lumps that touch measure too) and validity check with solidcore's own, and
 classifies points with its B-rep classifier, which first finds a vertex, edge or face the point lies
-on; fillets, one radius or one per edge, and variable fillets with its fillet executive, on the
-edges the points name and no others;
+on; fillets, one radius or one per edge, and variable fillets with its fillet executive;
 offsets and shells with its offset executive; and any similarity with its transform, a mirror as a
 scale of −1, and any other affine map with its matrix transform. The bounding box is solidcore's
 tight box. Solidcore's own curve tessellator samples each planar section curve at the requested
 chord height. The adapter returns those pieces as they are. A boolean of many is solidcore's
 merge of a list of B-reps, and a face delete its defeature, the hole closed by extending the
 surfaces round it.
+
+Fillets and chamfers of one size make two calls of the kernel, as the contract's exception for
+chains allows. SolidCraft's blends take exactly the edges to blend, and a call of its own,
+`solidcore_ops::tangent_chain`, finds a chain. The adapter gives that call the named edges and the
+protocol's default `chain_angle`, 5°, and passes the edges it returns to the blend, `fillet_edges`
+or `blend_ordered`, unchanged and in order. The other blends take only the edges the points name:
+fillets and chamfers of a size per edge, since the chain does not say which named edge each of its
+edges continues, and variable fillets, chamfers of two distances and set-back rounds.
 
 Face picks use solidcore's distance to each trimmed face within ten times the suite tolerance.
 A pick shared by several faces is unsupported.

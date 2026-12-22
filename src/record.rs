@@ -54,7 +54,18 @@ pub struct Bridged {
 }
 
 pub fn bridged(k: &mut Kernel, mut b: Brep) -> Result<Bridged, Refusal> {
-    let (record, order) = record_of(k, &mut b)?;
+    bridge(k, &mut b)
+}
+
+/// [`Bridged::chain`] of `b`'s edges `edges`, as `b`'s own edges. `b` gains the record's trims.
+pub fn chain(k: &mut Kernel, b: &mut Brep, edges: &[EdgeId]) -> Result<Vec<EdgeId>, Refusal> {
+    let br = bridge(k, b)?;
+    let chain = br.chain(&br.edges(edges)?)?;
+    Ok(chain.into_iter().map(|i| br.order.edges[i]).collect())
+}
+
+fn bridge(k: &mut Kernel, b: &mut Brep) -> Result<Bridged, Refusal> {
+    let (record, order) = record_of(k, b)?;
     let (body, body_order) = Body::from_record(&record, true).map_err(ops_err)?;
     Ok(Bridged {
         body,
@@ -63,7 +74,19 @@ pub fn bridged(k: &mut Kernel, mut b: Brep) -> Result<Bridged, Refusal> {
     })
 }
 
+/// The protocol's default `chain_angle`, 5°.
+const CHAIN_ANGLE: f64 = std::f64::consts::PI / 36.0;
+
 impl Bridged {
+    /// The kernel's tangent chain of `edges` at the protocol's `chain_angle`, as it returns it:
+    /// the edges, then every edge that continues one of them. All are record indices.
+    pub fn chain(&self, edges: &[usize]) -> Result<Vec<usize>, Refusal> {
+        let order = Some(&self.body_order);
+        solidcore_ops::tangent_chain(&self.body, order, edges, &[], CHAIN_ANGLE)
+            .map(|chain| chain.members)
+            .map_err(ops_err)
+    }
+
     pub fn faces(&self, ids: &[FaceId]) -> Result<Vec<usize>, Refusal> {
         ids.iter().map(|f| index(&self.order.faces, f)).collect()
     }
