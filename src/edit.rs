@@ -7,12 +7,13 @@ use solidcore::blend::feature_executive::{RebuildBrepType, defeature_and_rebuild
 use solidcore::boolean::api_brep::merge_breps;
 use solidcore::geom::a_object::BooleanOperation;
 use solidcore::topology::brep::mirror::transform_matrix;
-use solidcore::{Brep, Kernel, VertexId};
+use solidcore::{Brep, EdgeId, Kernel, VertexId};
 use solidcore_ops::split::{Tool, split_body};
 use solidcore_ops::{Blend, BlendOptions, ChamferSecond, Corners, SetBack};
+use solidcore_record::Vec3 as RecordVec3;
 use solidcore_record::brep::Surface;
 
-use crate::record::{Bridged, body_brep, bridged, ops_err};
+use crate::record::{Bridged, body_brep, boundary_err, brep_of, bridged, ops_err, record_of};
 use crate::{edges_at, err, faces_at};
 
 /// `b` mapped by `p ↦ M·p + t`, the rows of `m` being `[M | t]`. solidcore's matrix maps row
@@ -91,19 +92,7 @@ pub fn fillet_setback(
     radius: f64,
     setback: f64,
 ) -> Result<Brep, Refusal> {
-    let mut edges = edges_at(k, &b, at)?;
-    edges.sort_unstable();
-    edges.dedup();
-    let mut ends: Vec<VertexId> = Vec::new();
-    for &e in &edges {
-        ends.extend(solidcore::query::edge::edge_vertices(&b, e).map_err(err)?);
-    }
-    let mut corners: Vec<VertexId> = Vec::new();
-    for v in &ends {
-        if !corners.contains(v) && ends.iter().filter(|w| *w == v).count() >= 3 {
-            corners.push(*v);
-        }
-    }
+    let (edges, corners) = corners_at(k, &b, at)?;
     let br = bridged(k, b)?;
     let edges = br.edges(&edges)?;
     let setbacks: Vec<SetBack> = br
@@ -115,6 +104,60 @@ pub fn fillet_setback(
         })
         .collect();
     blend(k, br, Blend::Round, &edges, &[radius], &setbacks)
+}
+
+/// The edges the points lie on, each once, and the vertices where three or more of them meet.
+fn corners_at(
+    k: &Kernel,
+    b: &Brep,
+    at: &[model::Vec3],
+) -> Result<(Vec<EdgeId>, Vec<VertexId>), Refusal> {
+    let mut edges = edges_at(k, b, at)?;
+    edges.sort_unstable();
+    edges.dedup();
+    let mut ends: Vec<VertexId> = Vec::new();
+    for &e in &edges {
+        ends.extend(solidcore::query::edge::edge_vertices(b, e).map_err(err)?);
+    }
+    let mut corners: Vec<VertexId> = Vec::new();
+    for v in &ends {
+        if !corners.contains(v) && ends.iter().filter(|w| *w == v).count() >= 3 {
+            corners.push(*v);
+        }
+    }
+    Ok((edges, corners))
+}
+
+/// The edges the points lie on rounded curvature-continuously, each taking off what a round of
+/// `radius` does, the rounds stopping `setback` short of each vertex where three or more of them
+/// meet, its corner filled curvature-continuously. It is SolidCraft's kernel boundary's call,
+/// which names edges and corners by points.
+pub fn fillet_setback_g2(
+    k: &mut Kernel,
+    mut b: Brep,
+    at: &[model::Vec3],
+    radius: f64,
+    setback: f64,
+) -> Result<Brep, Refusal> {
+    // The boundary takes the nearest edge however far off, so a point on no edge is refused here.
+    let (_, corners) = corners_at(k, &b, at)?;
+    let setbacks = corners
+        .iter()
+        .map(|&v| {
+            let p = solidcore::topology::vertex::point(&b, v).map_err(err)?;
+            Ok((RecordVec3::new(p.x, p.y, p.z), setback))
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    let points: Vec<_> = at
+        .iter()
+        .map(|p| RecordVec3::new(p[0], p[1], p[2]))
+        .collect();
+    let (record, _) = record_of(k, &mut b)?;
+    let body = solidcraft_kernel::Body::from_record(record).map_err(boundary_err)?;
+    let rounded = solidcraft_kernel::fillet_g2_with_g2_corners(&body, &points, radius, &setbacks)
+        .map_err(boundary_err)?;
+    let record = solidcraft_kernel::brep_record(&rounded).map_err(boundary_err)?;
+    brep_of(k, &record)
 }
 
 fn blend(
