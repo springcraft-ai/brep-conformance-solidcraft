@@ -21,6 +21,19 @@ pub fn ops_err(e: solidcore_ops::Error) -> Refusal {
     }
 }
 
+/// The kernel boundary's error. It says that it has not built a case only in its words.
+pub fn boundary_err(e: solidcraft_kernel::KernelError) -> Refusal {
+    use solidcraft_kernel::KernelError as E;
+    let said = e.to_string();
+    if said.contains("not supported yet") && !matches!(e, E::TooLarge(_)) {
+        return Refusal::unsupported(said);
+    }
+    match e {
+        E::Invalid(_) => Refusal::invalid(said),
+        _ => Refusal::failed(said),
+    }
+}
+
 /// The record of `b`, with which of its faces, edges and vertices each record index is.
 /// The conversion adds the trims the record needs to `b`, so `b` is a build of its own.
 pub fn record_of(k: &mut Kernel, b: &mut Brep) -> Result<(Record, Order), Refusal> {

@@ -1,10 +1,12 @@
 //! The SolidCraft adapter: answers the B-rep protocol's requests on stdin and stdout with the
 //! solidcore kernel SolidCraft ships, so the conformance suite can drive that kernel.
 
+mod drawing;
 mod edit;
 mod exchange;
 mod query;
 mod record;
+mod sweeps;
 mod tess;
 
 use std::cell::RefCell;
@@ -145,6 +147,13 @@ enum Recipe {
     },
     /// Edges rounded by `radius`, stopping `setback` short of the corners where three meet.
     Setback {
+        base: Rc<Recipe>,
+        edges: Vec<model::Vec3>,
+        radius: f64,
+        setback: f64,
+    },
+    /// Edges rounded curvature-continuously, the corners where three meet too, `setback` back.
+    SetbackG2 {
         base: Rc<Recipe>,
         edges: Vec<model::Vec3>,
         radius: f64,
@@ -322,6 +331,15 @@ fn build(k: &mut solidcore::Kernel, r: &Recipe) -> Result<Brep, Refusal> {
         } => {
             let b = build(k, base)?;
             edit::fillet_setback(k, b, edges, *radius, *setback)
+        }
+        Recipe::SetbackG2 {
+            base,
+            edges,
+            radius,
+            setback,
+        } => {
+            let b = build(k, base)?;
+            edit::fillet_setback_g2(k, b, edges, *radius, *setback)
         }
         Recipe::OffsetFaces {
             base,
@@ -608,6 +626,24 @@ fn moved(k: &mut solidcore::Kernel, b: &mut Brep, m: &[[f64; 4]; 3]) -> Result<(
     .map_err(err)
 }
 
+/// The arc from the angle `start` by `sweep` about `c`, less than a whole circle.
+fn arc(c: Point3, radius: f64, start: f64, sweep: f64) -> Result<Curve, Refusal> {
+    let (a, b) = if sweep > 0.0 {
+        (start, start + sweep)
+    } else {
+        (start + sweep, start)
+    };
+    let arc = create_arc(c, radius, a.to_degrees(), b.to_degrees()).map_err(err)?;
+    Ok(Curve::from(arc))
+}
+
+/// The whole circle about `c`, analytic.
+fn circle(k: &solidcore::Kernel, c: Point3, radius: f64) -> Result<Curve, Refusal> {
+    Ok(Curve::from(
+        create_analytic_circle(k, c, radius).map_err(err)?,
+    ))
+}
+
 /// The suite's profile loops as solidcore curves in the plane `z` up the xy plane.
 fn curves(p: &profile::Profile, z: f64) -> Result<Vec<Curve>, Refusal> {
     let mut out = Vec::new();
@@ -630,13 +666,7 @@ fn curves(p: &profile::Profile, z: f64) -> Result<Vec<Curve>, Refusal> {
                     if sweep.abs() == std::f64::consts::TAU {
                         return Err("a whole circle needs the kernel".into());
                     }
-                    let (a, b) = if sweep > 0.0 {
-                        (start, start + sweep)
-                    } else {
-                        (start + sweep, start)
-                    };
-                    let arc = create_arc(c, radius, a.to_degrees(), b.to_degrees()).map_err(err)?;
-                    out.push(Curve::from(arc));
+                    out.push(arc(c, radius, start, sweep)?);
                 }
                 profile::Seg::Spline(ref sp) => {
                     let (ctrl, knots) = clamped(sp);
@@ -681,9 +711,7 @@ fn circles(k: &solidcore::Kernel, p: &profile::Profile, z: f64) -> Result<Vec<Cu
                 && sweep.abs() == std::f64::consts::TAU
             {
                 let c = Point3::new(center[0], center[1], z);
-                out.push(Curve::from(
-                    create_analytic_circle(k, c, radius).map_err(err)?,
-                ));
+                out.push(circle(k, c, radius)?);
             }
         }
     }
@@ -715,6 +743,26 @@ fn profile_curves(
     };
     whole.extend(curves(&rest, z)?);
     Ok(whole)
+}
+
+/// The profile carried from the origin along `path`, turning with it, its ends capped.
+fn swept(
+    k: &mut solidcore::Kernel,
+    profile: &profile::Profile,
+    path: &Curve,
+) -> Result<Brep, Refusal> {
+    let cs = profile_curves(k, profile, 0.0)?;
+    let refs: Vec<Option<&Curve>> = cs.iter().map(Some).collect();
+    let options = SweepOptions {
+        cap_ends: true,
+        profile_at_path_start: true,
+        ..SweepOptions::default()
+    };
+    Ok(
+        create_curve_sweep(k, &refs, Some(path), None, None, Some(&options))
+            .map_err(err)?
+            .brep,
+    )
 }
 
 fn make(k: &mut solidcore::Kernel, p: &Primitive) -> Result<Brep, Refusal> {
@@ -791,17 +839,32 @@ fn make(k: &mut solidcore::Kernel, p: &Primitive) -> Result<Brep, Refusal> {
             profile,
             path,
         } => {
-            let cs = profile_curves(k, profile, 0.0)?;
-            let refs: Vec<Option<&Curve>> = cs.iter().map(Some).collect();
-            let along = path_curve(path)?;
-            let options = SweepOptions {
-                cap_ends: true,
-                profile_at_path_start: true,
-                ..SweepOptions::default()
-            };
-            let swept = create_curve_sweep(k, &refs, Some(&along), None, None, Some(&options))
-                .map_err(err)?;
-            return place(k, swept.brep, frame);
+            let b = swept(k, profile, &path_curve(path)?)?;
+            return place(k, b, frame);
+        }
+        Primitive::SweepPath {
+            frame,
+            profile,
+            path,
+            twist,
+        } => {
+            if *twist != 0.0 {
+                return Err(Refusal::unsupported(
+                    "the curve sweep has no twist along the path",
+                ));
+            }
+            let points: Vec<Point3> = path.ctrl.iter().map(|&p| p3(p)).collect();
+            let b = swept(k, profile, &nurbs(&points, &path.knots, None, path.degree)?)?;
+            return place(k, b, frame);
+        }
+        Primitive::Screw {
+            frame,
+            profile,
+            rise,
+            angle,
+        } => {
+            let b = sweeps::screw(k, profile, *rise, *angle)?;
+            return place(k, b, frame);
         }
         _ => return Err(Refusal::unsupported("this constructor is not supported")),
     };
@@ -880,7 +943,9 @@ impl brep_protocol::Kernel for Solidcore {
 
     fn configuration(&self) -> String {
         format!(
-            "zone tolerance 1e-7 mm; bodies at default 1e-5 mm; integration accuracy {ACCURACY:e}"
+            "zone tolerance 1e-7 mm; bodies at default 1e-5 mm; integration accuracy {ACCURACY:e}; \
+             screw walls within {:e} mm; hidden lines of freeform faces on",
+            sweeps::SCREW_TOLERANCE
         )
     }
 
@@ -1179,6 +1244,21 @@ impl brep_protocol::Kernel for Solidcore {
         })
     }
 
+    fn fillet_setback_g2(
+        &mut self,
+        s: &Solid,
+        edges: &[model::Vec3],
+        radius: f64,
+        setback: f64,
+    ) -> Result<Solid, Refusal> {
+        self.solid(Recipe::SetbackG2 {
+            base: s.recipe.clone(),
+            edges: edges.to_vec(),
+            radius,
+            setback,
+        })
+    }
+
     fn offset_faces(
         &mut self,
         s: &Solid,
@@ -1260,6 +1340,46 @@ impl brep_protocol::Kernel for Solidcore {
         self.solid(Recipe::Step(text.into()))
     }
 
+    fn raycast(
+        &mut self,
+        s: &Solid,
+        origin: model::Vec3,
+        direction: model::Vec3,
+    ) -> Result<Vec<f64>, Refusal> {
+        Ok(self
+            .raycasts(s, &[(origin, direction)])?
+            .pop()
+            .unwrap_or_default())
+    }
+
+    fn raycasts(
+        &mut self,
+        s: &Solid,
+        rays: &[(model::Vec3, model::Vec3)],
+    ) -> Result<Vec<Vec<f64>>, Refusal> {
+        if is_empty(&s.brep.borrow()) {
+            return Ok(vec![Vec::new(); rays.len()]);
+        }
+        let b = self.fresh(s)?;
+        query::raycasts(&mut self.0, b, rays)
+    }
+
+    fn project(
+        &mut self,
+        s: &Solid,
+        direction: model::Vec3,
+        tolerance: f64,
+    ) -> Result<brep_protocol::Projection, Refusal> {
+        if tolerance <= 0.0 || !tolerance.is_finite() {
+            return Err(Refusal::invalid("the drawing's tolerance must be positive"));
+        }
+        if is_empty(&s.brep.borrow()) {
+            return Ok(brep_protocol::Projection::default());
+        }
+        let mut b = self.fresh(s)?;
+        drawing::project(&mut self.0, &mut b, direction, tolerance)
+    }
+
     fn write_step(&mut self, s: &Solid) -> Result<String, Refusal> {
         let mut b = self.fresh(s)?;
         exchange::write_step(&mut self.0, &mut b)
@@ -1297,26 +1417,20 @@ impl brep_protocol::Kernel for Solidcore {
     // layer (solidcore-ops), its mesher (solidcore-tess), its STEP crates or its kernel boundary
     // (solidcraft-kernel). The others are left out, so that what is scored is SolidCraft:
     //
-    // - None of those crates has a call for them: fillet_conic, fillet_faces, full_round,
-    //   interference, betti, section_area, slab and sweep_path.
+    // - None of those crates has a call for them: fillet_conic (its conic takes no shoulder),
+    //   fillet_faces, full_round, interference, betti, section_area and slab.
     // - Its call answers another question than the protocol's:
     //   - move_faces of several faces: its face move takes one face; one face is supported.
-    //   - screw: its screw sweep takes B-spline profile curves only, and lifts each wall within a
-    //     tolerance of its screw surface; the protocol asks for the exact surface.
-    //   - fillet_g2: the curvature-continuous round takes one size, at the equal-area thumbweight;
-    //     the protocol also sets the radius at its middle.
-    //   - fillet_setback_g2: its set-back corner patch meets curvature-continuous rounds only
-    //     tangentially.
+    //   - sweep_path with a twist: the curve sweep called here has none; without one it is
+    //     supported.
+    //   - fillet_g2: its section takes a thumbweight, not the radius at its middle; one follows
+    //     from the other only through the angle between the faces.
     //   - thicken: it thickens a whole sheet body; the protocol thickens faces of a solid.
     //   - sew: it sews bodies; the protocol sews the faces of a STEP file, which another call
     //     reads.
-    //   - raycast: its ray query misses where a ray enters some faces with a notch in them, and
-    //     refuses a face on a torus, a spline, a revolution or a blend.
     //   - normal: at a crease it gives the first face's normal; the protocol asks for none.
     //   - closest, distance: they measure to a body's boundary; the protocol's measure to the
     //     solid, and are zero inside it.
-    //   - project: its hidden-line drawing gives exact lines and arcs; the protocol asks for
-    //     polylines within a tolerance.
     fn supports(&self) -> Vec<String> {
         [
             "box",
@@ -1329,6 +1443,8 @@ impl brep_protocol::Kernel for Solidcore {
             "loft",
             "loft_through",
             "sweep",
+            "sweep_path",
+            "screw",
             "union",
             "intersection",
             "difference",
@@ -1353,6 +1469,7 @@ impl brep_protocol::Kernel for Solidcore {
             "chamfer_distances",
             "chamfer_two",
             "fillet_setback",
+            "fillet_setback_g2",
             "offset_faces",
             "draft",
             "delete_faces",
@@ -1360,6 +1477,8 @@ impl brep_protocol::Kernel for Solidcore {
             "split",
             "read_step",
             "write_step",
+            "raycast",
+            "project",
             "mesh",
             "display",
             "curvature",
