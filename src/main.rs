@@ -218,12 +218,15 @@ fn build(k: &mut solidcore::Kernel, r: &Recipe) -> Result<Brep, Refusal> {
         }
         Recipe::Blend { base, edges, sizes } => {
             let mut b = build(k, base)?;
-            // The named edges alone: following a tangent chain is the kernel's to do.
             let ids = edges_at(k, &b, edges)?;
             if sizes.iter().all(|&x| x == sizes[0]) {
+                // The kernel's tangent chain of the named edges, blended as it returns it.
+                let ids = record::chain(k, &mut b, &ids)?;
                 // Its section code for a round is 1.
                 fillet_edges(k, &mut b, &ids, sizes[0], 1, 1, 1.0).map_err(err)?;
             } else {
+                // The named edges alone: the chain does not say which named edge, and so which
+                // radius, each of its edges continues.
                 let kinds = vec![FilletSurfaceGeneratorType::Circular; ids.len()];
                 fillet_edges_per_edge(k, &mut b, &ids, sizes, &kinds, 1, 1.0).map_err(err)?;
             }
@@ -1531,6 +1534,33 @@ mod tests {
                 assert!((mid.x.hypot(mid.y) - 5.).abs() <= tol);
             }
         }
+    }
+
+    /// A block's upright edges rounded by 3, then its top loop blended by 1 through one named edge.
+    /// Inset by `t`, the top's area falls by `P·t − π·t²`, `P` its perimeter: the blend takes off
+    /// that over its height.
+    #[test]
+    fn a_blend_follows_the_smooth_chain_of_its_edge() {
+        use std::f64::consts::PI;
+        let mut k = adapter();
+        let block = k
+            .make(&Primitive::Box {
+                frame: model::Frame::at([0.0; 3]),
+                size: [10.0, 20.0, 30.0],
+            })
+            .unwrap();
+        let uprights = [[0., 0.], [10., 0.], [0., 20.], [10., 20.]].map(|[x, y]| [x, y, 15.]);
+        let post = k.fillet(&block, &uprights, 3.0).unwrap();
+        let whole = 30. * (200. - (4. - PI) * 9.);
+        assert!((k.volume(&post).unwrap() - whole).abs() < 1e-5);
+        let perimeter = 2. * 4. + 2. * 14. + 6. * PI;
+        let edge = [5., 0., 30.];
+        let bevelled = k.chamfer(&post, &[edge], 1.0).unwrap();
+        let cut = perimeter / 2. - PI / 3.;
+        assert!((k.volume(&bevelled).unwrap() - (whole - cut)).abs() < 1e-5);
+        let rounded = k.fillet(&post, &[edge], 1.0).unwrap();
+        let cut = perimeter * (1. - PI / 4.) - PI * (5. / 3. - PI / 2.);
+        assert!((k.volume(&rounded).unwrap() - (whole - cut)).abs() < 1e-5);
     }
 
     #[test]

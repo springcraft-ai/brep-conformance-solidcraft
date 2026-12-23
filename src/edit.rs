@@ -49,7 +49,9 @@ pub fn delete_faces(k: &mut Kernel, b: &mut Brep, at: &[model::Vec3]) -> Result<
     Ok(())
 }
 
-/// The edges the points lie on bevelled, each back `sizes[i]` along both faces, in one blend.
+/// The edges the points lie on bevelled, each back `sizes[i]` along both faces, in one blend. At
+/// one size, the edges are the kernel's tangent chain of the named ones. At several, they are the
+/// named ones alone: the chain does not say which named edge each of its edges continues.
 pub fn chamfer(
     k: &mut Kernel,
     b: Brep,
@@ -59,6 +61,10 @@ pub fn chamfer(
     let edges = edges_at(k, &b, at)?;
     let br = bridged(k, b)?;
     let edges = br.edges(&edges)?;
+    if sizes.iter().all(|&x| x == sizes[0]) {
+        let chain = br.chain(&edges)?;
+        return blend(k, br, Blend::Chamfer, &chain, &sizes[..1], &[]);
+    }
     blend(k, br, Blend::Chamfer, &edges, sizes, &[])
 }
 
