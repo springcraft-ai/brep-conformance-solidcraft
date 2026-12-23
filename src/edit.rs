@@ -1,6 +1,6 @@
 //! The edits SolidCraft makes in one call each, beside the ones `main.rs` drives: from solidcore
 //! itself (any affine map, a boolean of many, a face delete) and from its modelling layer
-//! (chamfers, set-back rounds, face offsets and moves, drafts and splits).
+//! (offsets, shells, chamfers, set-back rounds, face offsets and moves, drafts and splits).
 
 use brep_protocol::{Op, Refusal, model};
 use solidcore::blend::feature_executive::{RebuildBrepType, defeature_and_rebuild};
@@ -187,6 +187,28 @@ fn blend(
         options,
     )
     .map_err(ops_err)?;
+    br.into_brep(k)
+}
+
+/// `b` with every face moved `distance` along its outward normal, the outside edges rounded by a
+/// grown solid.
+pub fn offset(k: &mut Kernel, b: Brep, distance: f64) -> Result<Brep, Refusal> {
+    let br = bridged(k, b)?;
+    solidcore_ops::offset::offset_solid(&br.body, distance, true).map_err(ops_err)?;
+    br.into_brep(k)
+}
+
+/// `b` hollowed to a wall of `thickness` inside its faces, open at the faces the points lie on.
+pub fn shell(
+    k: &mut Kernel,
+    mut b: Brep,
+    open: &[model::Vec3],
+    thickness: f64,
+) -> Result<Brep, Refusal> {
+    let faces = faces_at(k, &mut b, open)?;
+    let br = bridged(k, b)?;
+    let faces = br.faces(&faces)?;
+    solidcore_ops::offset::shell(&br.body, &br.body_order, &faces, -thickness).map_err(ops_err)?;
     br.into_brep(k)
 }
 
