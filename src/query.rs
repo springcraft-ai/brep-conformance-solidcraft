@@ -18,6 +18,35 @@ pub fn curvatures(
     Ok(found.into_iter().map(|p| p.map(|p| [p.k1, p.k2])).collect())
 }
 
+/// The world frame, for a gap between two bodies that already stand where they are.
+const IDENTITY: [[f64; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// The least distance between the solids `a` and `b`, insides included: the modelling layer's
+/// solid gap, to the suite's tolerance and with no cutoff. A gap the kernel cannot narrow to that
+/// tolerance is its failure.
+pub fn distance(k: &mut Kernel, a: Brep, b: Brep) -> Result<f64, Refusal> {
+    use solidcore_ops::contact::GapPlacement;
+    let placement =
+        GapPlacement::new(&IDENTITY, &IDENTITY, 1e-7, f64::INFINITY).map_err(crate::err)?;
+    let (a, b) = (bridged(k, a)?, bridged(k, b)?);
+    let mut fuel = usize::MAX;
+    match a
+        .body
+        .solid_gap(&b.body, &placement, &mut fuel)
+        .map_err(ops_err)?
+    {
+        Some(gap) => Ok(gap.into_parts().0),
+        None => Err(Refusal::failed(
+            "the solid gap found no gap within no cutoff",
+        )),
+    }
+}
+
 /// The distance along each ray to every point where it meets a face of `b`, one body prepared
 /// for all the rays.
 pub fn raycasts(
