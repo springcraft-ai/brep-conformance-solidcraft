@@ -9,7 +9,7 @@ The suite lists it as `solidcraft`, at SolidCraft's release. solidcore is develo
 SolidCraft's repository, in its `solidcore/` folder, and mirrored to its own repository from there.
 The solidcore crate's version tracks the upstream release it was ported from, not the kernel's own
 changes, so it stays at 1.0.1 while the kernel moves. A SolidCraft release names one state of the
-kernel, and the adapter pins that release's commit: v0.69.1 now.
+kernel, and the adapter pins that release's commit: v0.78.0 now.
 
 ## Who maintains this
 
@@ -67,7 +67,8 @@ layer; [`src/exchange.rs`](src/exchange.rs) reads STEP with the kernel boundary'
 writes it with solidcore-step;
 [`src/tess.rs`](src/tess.rs) meshes with its mesher, solidcore-tess, on the strict path that refuses
 a face it cannot mesh; [`src/query.rs`](src/query.rs) measures curvature and casts rays with the
-modelling layer's queries; and [`src/drawing.rs`](src/drawing.rs) draws hidden lines with its exact
+modelling layer's queries, and the distance between two solids, insides included, with its solid
+gap to the suite's tolerance of 1e-7 mm; and [`src/drawing.rs`](src/drawing.rs) draws hidden lines with its exact
 hidden-line drawing, whose curves solidcore's own tessellator samples at the requested chord height.
 A set-back round with no vertex where three of its edges meet is a plain round.
 The adapter reports a modelling operation as unsupported when the layer gives that remedy.
@@ -96,9 +97,9 @@ Listed as unsupported, since none of SolidCraft's crates has one call of the pro
 it. Where SolidCraft reaches the same end another way, the adapter does not assemble it, so that
 what is scored is SolidCraft:
 
-- The distance between two solids, the nearest point of a solid, and the interference of a pair:
-  its queries measure to a body's boundary, where the protocol's measure to the solid and are zero
-  inside it, and none gives a shared volume.
+- The nearest point of a solid, and the interference of a pair: its point queries measure to a
+  body's boundary, where the protocol's measure to the solid and are zero inside it, and none gives
+  a shared volume with the gap.
 - Outward normals: at a crease its query gives the first face's normal, where the protocol asks
   for none.
 - Section areas and Betti numbers: it gives section curves and a count of solids and voids.

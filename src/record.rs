@@ -29,7 +29,7 @@ pub fn boundary_err(e: solidcraft_kernel::KernelError) -> Refusal {
         return Refusal::unsupported(said);
     }
     match e {
-        E::Invalid(_) => Refusal::invalid(said),
+        E::Invalid(_) | E::ProfileCrossesAxis { .. } => Refusal::invalid(said),
         _ => Refusal::failed(said),
     }
 }

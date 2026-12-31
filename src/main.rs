@@ -45,9 +45,9 @@ use solidcore::topology::brep::validation::{CheckLevel, check_brep};
 use solidcore::{Brep, Point3, Vec3};
 use solidcore::{EdgeId, FaceId};
 
-/// https://github.com/tangency-labs/solidcraft/releases/tag/v0.69.1, the `solidcore` rev in Cargo.toml.
+/// https://github.com/tangency-labs/solidcraft/releases/tag/v0.78.0, the `solidcore` rev in Cargo.toml.
 /// The solidcore crate's own version does not move with SolidCraft's releases, so this names them.
-const VERSION: &str = "0.69.1";
+const VERSION: &str = "0.78.0";
 
 /// Use the finest relative accuracy solidcore accepts for mass properties.
 const ACCURACY: f64 = solidcore::mass::integrator::properties::ESTIMATE_ACCURACY_FINEST;
@@ -1408,6 +1408,14 @@ impl brep_protocol::Kernel for Solidcore {
         query::curvatures(&mut self.0, &mut b, points)
     }
 
+    fn distance(&mut self, a: &Solid, b: &Solid) -> Result<f64, Refusal> {
+        if is_empty(&a.brep.borrow()) || is_empty(&b.brep.borrow()) {
+            return Err(Refusal::invalid("a distance takes two non-empty solids"));
+        }
+        let (a, b) = (self.fresh(a)?, self.fresh(b)?);
+        query::distance(&mut self.0, a, b)
+    }
+
     // The functions of the protocol that SolidCraft has one call for, in solidcore, its modelling
     // layer (solidcore-ops), its mesher (solidcore-tess), its STEP crates or its kernel boundary
     // (solidcraft-kernel). The others are left out, so that what is scored is SolidCraft:
@@ -1424,8 +1432,8 @@ impl brep_protocol::Kernel for Solidcore {
     //   - sew: it sews bodies; the protocol sews the faces of a STEP file, which another call
     //     reads.
     //   - normal: at a crease it gives the first face's normal; the protocol asks for none.
-    //   - closest, distance: they measure to a body's boundary; the protocol's measure to the
-    //     solid, and are zero inside it.
+    //   - closest: it measures to a body's boundary; the protocol's measures to the solid, and is
+    //     zero inside it.
     fn supports(&self) -> Vec<String> {
         [
             "box",
@@ -1477,6 +1485,7 @@ impl brep_protocol::Kernel for Solidcore {
             "mesh",
             "display",
             "curvature",
+            "distance",
         ]
         .map(String::from)
         .to_vec()

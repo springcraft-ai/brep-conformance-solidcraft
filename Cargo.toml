@@ -8,14 +8,14 @@ publish = false
 
 [dependencies]
 brep-protocol = "2"
-# https://github.com/tangency-labs/solidcraft/releases/tag/v0.69.1, with `VERSION` in src/main.rs:
+# https://github.com/tangency-labs/solidcraft/releases/tag/v0.78.0, with `VERSION` in src/main.rs:
 # the solidcore kernel as SolidCraft ships it, in its solidcore/ folder.
-solidcore = { git = "https://github.com/tangency-labs/solidcraft", rev = "a8f497e0835858b8fb9c623701bd998514811229" }
+solidcore = { git = "https://github.com/tangency-labs/solidcraft", rev = "318a4414547e57c9b0b740f4b11eef6e08ffc9c9" }
 # SolidCraft's crates beside the kernel, at the same commit: its modelling layer, the record the
 # layers pass bodies in and its conversion, STEP, the mesher, and its kernel boundary's STEP reader.
-solidcore-convert = { git = "https://github.com/tangency-labs/solidcraft", rev = "a8f497e0835858b8fb9c623701bd998514811229" }
-solidcore-ops = { git = "https://github.com/tangency-labs/solidcraft", rev = "a8f497e0835858b8fb9c623701bd998514811229" }
-solidcore-record = { git = "https://github.com/tangency-labs/solidcraft", rev = "a8f497e0835858b8fb9c623701bd998514811229" }
-solidcore-step = { git = "https://github.com/tangency-labs/solidcraft", rev = "a8f497e0835858b8fb9c623701bd998514811229" }
-solidcore-tess = { git = "https://github.com/tangency-labs/solidcraft", rev = "a8f497e0835858b8fb9c623701bd998514811229" }
-solidcraft-kernel = { git = "https://github.com/tangency-labs/solidcraft", rev = "a8f497e0835858b8fb9c623701bd998514811229" }
+solidcore-convert = { git = "https://github.com/tangency-labs/solidcraft", rev = "318a4414547e57c9b0b740f4b11eef6e08ffc9c9" }
+solidcore-ops = { git = "https://github.com/tangency-labs/solidcraft", rev = "318a4414547e57c9b0b740f4b11eef6e08ffc9c9" }
+solidcore-record = { git = "https://github.com/tangency-labs/solidcraft", rev = "318a4414547e57c9b0b740f4b11eef6e08ffc9c9" }
+solidcore-step = { git = "https://github.com/tangency-labs/solidcraft", rev = "318a4414547e57c9b0b740f4b11eef6e08ffc9c9" }
+solidcore-tess = { git = "https://github.com/tangency-labs/solidcraft", rev = "318a4414547e57c9b0b740f4b11eef6e08ffc9c9" }
+solidcraft-kernel = { git = "https://github.com/tangency-labs/solidcraft", rev = "318a4414547e57c9b0b740f4b11eef6e08ffc9c9" }
